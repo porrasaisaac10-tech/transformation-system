@@ -27,8 +27,7 @@ class ProgressWidgetProvider : AppWidgetProvider() {
             val item = tasks.optJSONObject(i) ?: continue
             lines.append(if (item.optBoolean("done")) "✓  " else "○  ")
             lines.append(item.optString("name", "Habit"))
-            if (i < minOf(3, tasks.length()) - 1) lines.append("
-")
+            if (i < minOf(3, tasks.length()) - 1) lines.append("\n")
         }
         for (id in ids) {
             val views = RemoteViews(context.packageName, R.layout.progress_widget)

@@ -12,11 +12,12 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
 import androidx.activity.result.ActivityResultLauncher
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.health.connect.client.HealthConnectClient
 import androidx.health.connect.client.PermissionController
-import androidx.health.connect.client.aggregate.AggregateRequest
 import androidx.health.connect.client.permission.HealthPermission
 import androidx.health.connect.client.records.StepsRecord
+import androidx.health.connect.client.request.AggregateRequest
 import androidx.health.connect.client.time.TimeRangeFilter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -28,15 +29,22 @@ import java.time.ZoneId
 class MainActivity : ComponentActivity() {
     private lateinit var webView: WebView
     private lateinit var healthPermissionLauncher: ActivityResultLauncher<Set<String>>
+    private lateinit var notificationPermissionLauncher: ActivityResultLauncher<String>
     private val stepsPermission = HealthPermission.getReadPermission(StepsRecord::class)
     private val healthPermissions = setOf(stepsPermission)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        healthPermissionLauncher = registerForActivityResult(PermissionController.createRequestPermissionResultContract()) { granted ->
+        healthPermissionLauncher = registerForActivityResult(
+            PermissionController.createRequestPermissionResultContract()
+        ) { granted ->
             if (granted.contains(stepsPermission)) readTodayAndWeekSteps()
             else sendSteps(status = "Step permission was not granted. You can connect Samsung Health any time from this screen.")
         }
+        notificationPermissionLauncher = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+            if (granted) ReminderScheduler.schedule(this)
+        }
+
         webView = WebView(this)
         setContentView(webView)
         webView.settings.javaScriptEnabled = true
@@ -52,18 +60,16 @@ class MainActivity : ComponentActivity() {
                 refreshSteps()
             }
         }
+
         if (savedInstanceState == null) webView.loadUrl("https://porrasaisaac10-tech.github.io/transformation-system/")
         else webView.restoreState(savedInstanceState)
+
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQUEST_NOTIFICATIONS)
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         else ReminderScheduler.schedule(this)
     }
 
     fun requestStepsPermission() {
-        if (HealthConnectClient.getSdkStatus(this, HealthConnectClient.DEFAULT_PROVIDER_PACKAGE_NAME) != HealthConnectClient.SDK_AVAILABLE) {
-            sendSteps(status = "Health Connect is not ready on this phone. Install or update Health Connect, then try again.")
-            return
-        }
         CoroutineScope(Dispatchers.Main).launch {
             try {
                 val client = HealthConnectClient.getOrCreate(this@MainActivity)
@@ -71,16 +77,12 @@ class MainActivity : ComponentActivity() {
                 if (granted.contains(stepsPermission)) readTodayAndWeekSteps()
                 else healthPermissionLauncher.launch(healthPermissions)
             } catch (_: Exception) {
-                sendSteps(status = "Could not open Health Connect. Check that it is installed and updated.")
+                sendSteps(status = "Health Connect is not available yet. Install or update it, then try again.")
             }
         }
     }
 
     fun refreshSteps() {
-        if (HealthConnectClient.getSdkStatus(this, HealthConnectClient.DEFAULT_PROVIDER_PACKAGE_NAME) != HealthConnectClient.SDK_AVAILABLE) {
-            sendSteps(status = "Health Connect is unavailable. Install or update it, then try again.")
-            return
-        }
         readTodayAndWeekSteps()
     }
 
@@ -99,7 +101,12 @@ class MainActivity : ComponentActivity() {
                     val date = today.minusDays(offset.toLong())
                     val start = date.atStartOfDay(ZoneId.systemDefault()).toInstant()
                     val end = date.plusDays(1).atStartOfDay(ZoneId.systemDefault()).toInstant()
-                    val aggregate = client.aggregate(AggregateRequest(setOf(StepsRecord.COUNT_TOTAL), TimeRangeFilter.between(start, end)))
+                    val aggregate = client.aggregate(
+                        AggregateRequest(
+                            metrics = setOf(StepsRecord.COUNT_TOTAL),
+                            timeRangeFilter = TimeRangeFilter.between(start, end)
+                        )
+                    )
                     val count = aggregate[StepsRecord.COUNT_TOTAL] ?: 0L
                     history.put(date.toString(), count)
                     if (offset == 0) todayCount = count
@@ -134,14 +141,6 @@ class MainActivity : ComponentActivity() {
     override fun onBackPressed() {
         if (::webView.isInitialized && webView.canGoBack()) webView.goBack() else super.onBackPressed()
     }
-
-    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == REQUEST_NOTIFICATIONS && grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED)
-            ReminderScheduler.schedule(this)
-    }
-
-    companion object { private const val REQUEST_NOTIFICATIONS = 740 }
 }
 
 class AndroidBridge(private val activity: MainActivity) {
